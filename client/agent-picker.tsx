@@ -3,9 +3,10 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
-import { agentIdPlaceholder, promptSettings, sessionDisplaySettings } from "../shared/settings";
+import { promptSettings, sessionDisplaySettings } from "../shared/settings";
+import { appendToPrompt, buildPrompt, formatAgentId } from "../shared/insertion";
 import { listSessions } from "./directory";
 
 const DISPLAY_PAGE_SIZE = 30;
@@ -28,7 +29,12 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
   const settings = useSettings(promptSettings);
   const display = useSettings(sessionDisplaySettings);
   const toast = useToast();
-  const [allWorkspaces, setAllWorkspaces] = useState(false);
+  const [allWorkspaces, setAllWorkspaces] = useState(
+    () => (display.status === "ready" ? display.values.allWorkspaces : false),
+  );
+  useEffect(() => {
+    if (display.status === "ready") setAllWorkspaces(display.values.allWorkspaces);
+  }, [display.status, display.status === "ready" ? display.values.allWorkspaces : undefined]);
   const [search, setSearch] = useState("");
   const [visibleCount, setVisibleCount] = useState(DISPLAY_PAGE_SIZE);
   const { colors } = theme;
@@ -38,6 +44,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
     queryKey: ["agents-list", "sessions", showArchived],
     queryFn: ({ signal }) => listSessions(paseo.agents, showArchived, signal),
     enabled: display.status !== "loading",
+    staleTime: 30_000,
   });
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -45,7 +52,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
       const { agent } = entry;
       return (allWorkspaces || agent.workspaceId === workspaceId)
         && (!query || [agent.title, agent.id, workspaceLabel(entry)]
-          .some((value) => value?.toLowerCase().includes(query)));
+          .some((value) => value?.trim().toLowerCase().includes(query)));
     });
   }, [allWorkspaces, search, sessions.data, workspaceId]);
 
@@ -61,14 +68,10 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
     if (!composer || settings.status !== "ready") return;
     let focusOptions: PluginComposerFocusOptions | undefined;
     if (settings.values.insertionMode === "id") {
-      const prefix = settings.values.insertionPrefix.trim();
-      composer.insertText(prefix ? `${prefix} ${targetId}` : targetId);
+      composer.insertText(formatAgentId(settings.values.insertionPrefix, targetId));
     } else {
-      const template = settings.values.prompt;
-      const text = template.includes(agentIdPlaceholder)
-        ? template.replaceAll(agentIdPlaceholder, () => targetId)
-        : [template.trimEnd(), targetId].filter(Boolean).join("\n");
-      const prompt = composer.prompt ? `${composer.prompt}\n\n${text}` : text;
+      const text = buildPrompt(settings.values.prompt, targetId);
+      const prompt = appendToPrompt(composer.prompt, text);
       composer.setPrompt(prompt);
       focusOptions = { selection: { start: prompt.length, end: prompt.length } };
     }
@@ -88,6 +91,9 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
           onValueChange={(value) => {
             setAllWorkspaces(value);
             setVisibleCount(DISPLAY_PAGE_SIZE);
+            if (display.status === "ready") {
+              void display.save({ ...display.values, allWorkspaces: value }, display.revision);
+            }
           }}
           trackColor={{ false: colors.border, true: colors.accent }}
         />

@@ -1,9 +1,11 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { agentIdPlaceholder } from "./insertion";
+
+export { agentIdPlaceholder };
 
 export const pluginName = "Agents list";
-export const settingsScreenId = "prompt";
-export const agentIdPlaceholder = "{agentId}";
+export const settingsScreenId = "agents-list-settings";
 
 export const promptSettings = defineSettings({
   id: "prompt",
@@ -22,5 +24,6 @@ export const sessionDisplaySettings = defineSettings({
   version: 1,
   schema: z.object({
     showArchived: z.boolean().default(false),
+    allWorkspaces: z.boolean().default(false),
   }),
 });
