@@ -1,5 +1,7 @@
 import { settingsRpc } from "@getpaseo/plugin";
-import { useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import {
+  useRpc, useSettings, type PluginSurfaceProps, type SettingsState,
+} from "@getpaseo/plugin/client";
 import {
   SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSelect, SettingsSwitch, TextInput,
 } from "@getpaseo/plugin/client/ui";
@@ -16,55 +18,74 @@ const insertionModeOptions = [
   { value: "id", label: "插入模式" },
 ] as const;
 
-function usePromptAutosave(reload: () => Promise<void>) {
-  const read = useRpc(promptSettingsRpc.read);
+function usePromptAutosave(settings: SettingsState<typeof promptSettings.schema>) {
   const write = useRpc(promptSettingsRpc.write);
   const [draft, setDraft] = useState<PromptEdits>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const refresh = useRef(reload);
-  refresh.current = reload;
+  const refresh = useRef(settings.reload);
+  refresh.current = settings.reload;
+  const base = useRef<{ values: PromptSettingsValues; revision: string } | null>(null);
+  if (settings.status === "ready") {
+    base.current = { values: settings.values, revision: settings.revision };
+  }
   const queue = useRef<{
     pending: PromptEdits | null;
     timer?: ReturnType<typeof setTimeout>;
     writing: boolean;
-  }>({ pending: null, writing: false });
+    rerun: boolean;
+  }>({ pending: null, writing: false, rerun: false });
 
   const savePending = useCallback(async () => {
     const current = queue.current;
     if (current.writing || !current.pending) return;
+    const baseValue = base.current;
+    if (!baseValue) return;
     current.writing = true;
     setSaving(true);
     setSaveError(null);
+
+    let values = baseValue.values;
+    let revision = baseValue.revision;
+    let failed = false;
 
     try {
       while (current.pending && current.timer === undefined) {
         const patch = current.pending;
         current.pending = null;
         try {
-          const saved = await read({});
-          if (saved.status !== "ready") throw new Error(saved.error);
-          const values = promptSettings.schema.parse(saved.values);
-          const result = await write({ revision: saved.revision, values: { ...values, ...patch } });
+          values = { ...values, ...patch };
+          const result = await write({ revision, values });
           if (result.status !== "saved") throw new Error(result.error);
-          await refresh.current();
+          revision = result.revision;
         } catch (error) {
+          failed = true;
           current.pending = { ...patch, ...(current.pending ?? {}) };
           setSaveError(error instanceof Error ? error.message : "保存失败");
+          void refresh.current();
           return;
         }
         if (!current.pending) setDraft({});
       }
+      await refresh.current();
     } finally {
       current.writing = false;
       setSaving(false);
+      // 写入或刷新期间到达的编辑不会被上面的循环看到，这里再调度一次。
+      const rerun = !failed && current.rerun && current.pending !== null;
+      current.rerun = false;
+      if (rerun) void savePending();
     }
-  }, [read, write]);
+  }, [write]);
 
   const flush = useCallback(() => {
     const current = queue.current;
     if (current.timer !== undefined) clearTimeout(current.timer);
     current.timer = undefined;
+    if (current.writing) {
+      current.rerun = true;
+      return;
+    }
     void savePending();
   }, [savePending]);
 
@@ -101,7 +122,7 @@ function SessionDisplaySettings() {
             disabled={settings.saving}
             error={settings.saveError ?? undefined}
             onValueChange={(showArchived) => {
-              void settings.save({ showArchived }, settings.revision);
+              void settings.save({ ...settings.values, showArchived }, settings.revision);
             }}
           />
         ) : (
@@ -131,7 +152,7 @@ export function PromptSettings(props: PluginSurfaceProps) {
 
 function PromptSettingsEditor({ theme }: PluginSurfaceProps) {
   const settings = useSettings(promptSettings);
-  const { draft, saving, saveError, edit, flush } = usePromptAutosave(settings.reload);
+  const { draft, saving, saveError, edit, flush } = usePromptAutosave(settings);
   const { colors } = theme;
 
   if (settings.status === "loading") {

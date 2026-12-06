@@ -4,6 +4,7 @@ import { PromptSettings } from "./client/prompt-settings";
 import { pluginName, settingsScreenId } from "./shared/settings";
 
 const DIRECTORY_RETRY_MS = 5_000;
+const DIRECTORY_RETRY_MAX_MS = 60_000;
 
 export default function contribute(client: PluginClientContext) {
   const removeSettings = client.addSettingsScreen({
@@ -16,6 +17,8 @@ export default function contribute(client: PluginClientContext) {
   const lifetime = new AbortController();
   let releaseObservation: (() => void) | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let retryDelay = DIRECTORY_RETRY_MS;
+  let disposed = false;
 
   function removePill(agentId: string) {
     pills.get(agentId)?.button.remove();
@@ -23,6 +26,7 @@ export default function contribute(client: PluginClientContext) {
   }
 
   function setPlacement(agent: { id: string; workspaceId?: string; archivedAt?: string | null }) {
+    if (disposed) return;
     const { id, workspaceId, archivedAt } = agent;
     if (!workspaceId || archivedAt) {
       removePill(id);
@@ -46,12 +50,14 @@ export default function contribute(client: PluginClientContext) {
   }
 
   function scheduleRetry() {
-    if (lifetime.signal.aborted || retry !== undefined) return;
+    if (disposed || retry !== undefined) return;
     retry = setTimeout(() => {
       retry = undefined;
       releaseObservation?.();
+      releaseObservation = undefined;
       void observe();
-    }, DIRECTORY_RETRY_MS);
+    }, retryDelay);
+    retryDelay = Math.min(retryDelay * 2, DIRECTORY_RETRY_MAX_MS);
   }
 
   async function observe() {
@@ -63,13 +69,15 @@ export default function contribute(client: PluginClientContext) {
         subscribe: {},
         signal: lifetime.signal,
       });
-      if (lifetime.signal.aborted) {
+      if (disposed) {
         await subscription.release();
         return;
       }
       releaseObservation = () => { void subscription.release().catch(() => undefined); };
+      retryDelay = DIRECTORY_RETRY_MS;
       subscription.subscribe({
         snapshot({ entries }) {
+          if (disposed) return;
           const agentIds = new Set(entries.map(({ agent }) => agent.id));
           for (const id of pills.keys()) {
             if (!agentIds.has(id)) removePill(id);
@@ -77,7 +85,7 @@ export default function contribute(client: PluginClientContext) {
           for (const { agent } of entries) setPlacement(agent);
         },
         update(message) {
-          if (message.type !== "agent_update") return;
+          if (disposed || message.type !== "agent_update") return;
           const update = message.payload;
           if (update.kind === "remove") removePill(update.agentId);
           else setPlacement(update.agent);
@@ -91,6 +99,7 @@ export default function contribute(client: PluginClientContext) {
 
   void observe();
   return () => {
+    disposed = true;
     lifetime.abort();
     if (retry !== undefined) clearTimeout(retry);
     releaseObservation?.();
