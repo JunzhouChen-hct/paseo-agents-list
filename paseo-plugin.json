@@ -1,0 +1,8 @@
+{
+  "id": "agents-list",
+  "name": "Agents list",
+  "description": "在会话输入框上方查看和搜索 Paseo 会话，并把 Agent ID 和自定义提示词插入草稿。",
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}
