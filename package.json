@@ -10,7 +10,8 @@
     "shared/"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test shared/*.test.mts"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.18.0",
