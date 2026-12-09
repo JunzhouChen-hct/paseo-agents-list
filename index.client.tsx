@@ -1,4 +1,4 @@
-import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginButtonContentProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { AgentPicker, DraftAgentPicker } from "./client/agent-picker";
 import { PromptSettings } from "./client/prompt-settings";
 import { pluginName, settingsScreenId } from "./shared/settings";
@@ -17,6 +17,9 @@ export default function contribute(client: PluginClientContext) {
     id: "agents-list",
     Component: DraftAgentPicker,
   });
+  // 支持声明式胶囊按钮的客户端将弹层内的滚动交给插件。
+  const hostScroll = typeof ("addComposerPillItem" in client && client.addComposerPillItem) !== "function";
+  const AgentPickerContent = (props: PluginButtonContentProps) => <AgentPicker {...props} hostScroll={hostScroll} />;
   const pills = new Map<string, { workspaceId: string; button: PluginButtonRegistration }>();
   const lifetime = new AbortController();
   let releaseObservation: (() => void) | undefined;
@@ -47,7 +50,7 @@ export default function contribute(client: PluginClientContext) {
         title: pluginName,
         label: pluginName,
         icon: "MessagesSquare",
-        behavior: { kind: "popover", Content: AgentPicker },
+        behavior: { kind: "popover", Content: AgentPickerContent },
       },
     });
     pills.set(id, { workspaceId, button });

@@ -27,17 +27,18 @@ function isDark(color: string): boolean {
 }
 
 export function PickerFilterArea({
-  project, workspace, activeCount, menu, compact, colors, onClear, onMenuChange, menuHeight, menuContent, children,
+  project, workspace, activeCount, menu, compact, fill, colors, onClear, onMenuChange, menuHeight, menuContent, children,
 }: {
   project?: string;
   workspace?: string;
   activeCount: number;
   menu: PickerMenu | null;
   compact: boolean;
+  fill: boolean;
   colors: Colors;
   onClear(): void;
   onMenuChange(menu: PickerMenu | null): void;
-  menuHeight: number;
+  menuHeight?: number;
   menuContent?: ReactNode;
   children: ReactNode;
 }) {
@@ -53,7 +54,7 @@ export function PickerFilterArea({
   const hintTitle = hint && filterDisplay[hint.id].title;
 
   return (
-    <View style={styles.filterArea}>
+    <View style={[styles.filterArea, fill && styles.compactFill]}>
       <View
         onLayout={({ nativeEvent }) => setRowWidth(nativeEvent.layout.width)}
         style={[styles.filterRow, hint && styles.overlayRow]}
@@ -92,9 +93,9 @@ export function PickerFilterArea({
           </View>
         )}
       </View>
-      <View style={[styles.resultArea, menu && { minHeight: menuHeight }]}>
-        {children}
-        {menu && (
+      <View style={[styles.resultArea, fill && styles.compactFill, !compact && menu && { minHeight: menuHeight }]}>
+        {compact && menu ? menuContent : children}
+        {!compact && menu && (
           <>
             <Pressable
               accessibilityRole="button"
@@ -186,17 +187,19 @@ function ClearFiltersButton({ compact, colors, onPress }: { compact: boolean; co
 }
 
 export function ActivePickerFilters({
-  filters, height, colors, onRemove, onClear,
+  filters, height, hostScroll, colors, onRemove, onClear,
 }: {
   filters: readonly ActivePickerFilter[];
-  height: number;
+  height?: number;
+  hostScroll: boolean;
   colors: Colors;
   onRemove(kind: PickerFilter): void;
   onClear(): void;
 }) {
+  const fill = height === undefined && !hostScroll;
   return (
-    <View style={[styles.dropdown, { maxHeight: height, backgroundColor: colors.surface1, borderColor: colors.border }]}>
-      <ScrollView style={styles.menuOptions} contentContainerStyle={styles.choices} keyboardShouldPersistTaps="handled">
+    <View style={[styles.dropdown, fill && styles.compactFill, { maxHeight: height, backgroundColor: colors.surface1, borderColor: colors.border }]}>
+      <FilterChoices fill={fill} hostScroll={hostScroll}>
         {filters.map(({ kind, label }) => (
           <PickerOptionRow
             key={kind}
@@ -211,13 +214,13 @@ export function ActivePickerFilters({
         <View style={[styles.menuGroup, { borderTopColor: colors.border }]}>
           <PickerOptionRow label="清除筛选" icon="X" selected={false} colors={colors} onPress={onClear} />
         </View>
-      </ScrollView>
+      </FilterChoices>
     </View>
   );
 }
 
 export function PickerFilterOptions({
-  menu, options, projects, selectedId, currentWorkspaceId, compact, height, colors, loading, onRetry, onSelect,
+  menu, options, projects, selectedId, currentWorkspaceId, compact, height, hostScroll, colors, loading, onRetry, onSelect,
 }: {
   menu: Exclude<PickerMenu, "active">;
   options: readonly PickerOption[];
@@ -225,7 +228,8 @@ export function PickerFilterOptions({
   selectedId: string | null;
   currentWorkspaceId?: string;
   compact: boolean;
-  height: number;
+  height?: number;
+  hostScroll: boolean;
   colors: Colors;
   loading: boolean;
   onRetry?: () => void;
@@ -233,6 +237,7 @@ export function PickerFilterOptions({
 }) {
   const [search, setSearch] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
+  const fill = compact && !hostScroll;
   const query = search.trim().toLowerCase();
   const projectNames = new Map(projects.map(({ id, label }) => [id, label]));
   const groups = new Map<string | undefined, { title?: string; options: PickerOption[] }>();
@@ -251,7 +256,7 @@ export function PickerFilterOptions({
   const searchLabel = menu === "project" ? "搜索项目" : "搜索工作区";
 
   return (
-    <View style={[styles.dropdown, { maxHeight: height, backgroundColor: colors.surface1, borderColor: colors.border }]}>
+    <View style={[styles.dropdown, fill && styles.compactFill, { maxHeight: height, backgroundColor: colors.surface1, borderColor: colors.border }]}>
       <View style={[styles.menuSearch, { borderBottomColor: searchFocused ? colors.foregroundMuted : colors.border }]}>
         <Icon name="Search" size={15} color={colors.foregroundMuted} />
         <TextInput
@@ -268,7 +273,7 @@ export function PickerFilterOptions({
           style={[styles.menuSearchInput, { color: colors.foreground }]}
         />
       </View>
-      <ScrollView style={styles.menuOptions} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.choices}>
+      <FilterChoices fill={fill} hostScroll={hostScroll}>
         {!query && menu === "workspace" && currentWorkspaceId && (
           <PickerOptionRow
             label="当前工作区"
@@ -319,8 +324,17 @@ export function PickerFilterOptions({
             <Text style={[styles.status, { color: colors.accent }]}>目录读取失败，点击重试</Text>
           </Pressable>
         )}
-      </ScrollView>
+      </FilterChoices>
     </View>
+  );
+}
+
+function FilterChoices({ fill, hostScroll, children }: { fill: boolean; hostScroll: boolean; children: ReactNode }) {
+  if (hostScroll) return <View style={styles.choices}>{children}</View>;
+  return (
+    <ScrollView style={fill ? styles.compactFill : styles.menuOptions} contentContainerStyle={styles.choices} keyboardShouldPersistTaps="handled">
+      {children}
+    </ScrollView>
   );
 }
 
@@ -376,6 +390,7 @@ function PickerOptionRow({
 
 const styles = StyleSheet.create({
   filterArea: { gap: 8, minHeight: 0, flexShrink: 1 },
+  compactFill: { flex: 1, minHeight: 0 },
   filterRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
   overlayRow: { zIndex: 2 },
   resultArea: { minHeight: 0, flexShrink: 1 },

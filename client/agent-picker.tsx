@@ -17,24 +17,33 @@ import {
 import { getWebWorkspaceId } from "./web";
 
 const DISPLAY_PAGE_SIZE = 30;
-type AgentPopoverProps = Extract<PluginButtonContentProps, { context: "agent" }>;
+const COMPACT_PANEL_HEIGHT_RATIO = 0.6;
+type AgentPopoverProps = Extract<PluginButtonContentProps, { context: "agent" }> & { hostScroll: boolean };
 type AgentPickerProps = Pick<PluginHostProps, "theme" | "layout"> & {
   agentId?: string;
   workspaceId?: string;
   composer: PluginComposer | undefined;
+  hostScroll?: boolean;
   close(): void;
 };
 type Session = Awaited<ReturnType<typeof listSessions>>[number];
 
-export function AgentPicker(props: PluginButtonContentProps) {
+export function AgentPicker(props: PluginButtonContentProps & { hostScroll: boolean }) {
   return props.context === "agent" ? <AgentPopover {...props} /> : null;
 }
 
 function AgentPopover(props: AgentPopoverProps) {
   const [composer] = useComposers({ agentId: props.agentId });
+  const { height } = useWindowDimensions();
+  const hostScroll = props.layout.compact && props.hostScroll;
+  const panelHeight = Math.round(height * COMPACT_PANEL_HEIGHT_RATIO);
+  const size = props.layout.compact
+    ? { minHeight: panelHeight, height: hostScroll ? undefined : panelHeight }
+    : styles.desktop;
+
   return (
-    <View style={[styles.popover, !props.layout.compact && styles.desktop]}>
-      <AgentPickerBody key={props.agentId} {...props} composer={composer} />
+    <View style={[styles.popover, size]}>
+      <AgentPickerBody key={props.agentId} {...props} composer={composer} hostScroll={hostScroll} />
     </View>
   );
 }
@@ -53,13 +62,19 @@ export function DraftAgentPicker({ theme, host, layout }: PluginComposerItemProp
         onPress={() => setPicker({ workspaceId: getWebWorkspaceId(host.id) })}
       />
       {picker && (
-        <Modal title={pluginName} open onOpenChange={close}>
-          <Modal.Content scrollable={false}>
-            <AgentPickerBody theme={theme} layout={layout} composer={composer} workspaceId={picker.workspaceId} close={close} />
-          </Modal.Content>
-        </Modal>
+        <AgentPickerModal theme={theme} layout={layout} composer={composer} workspaceId={picker.workspaceId} close={close} />
       )}
     </>
+  );
+}
+
+function AgentPickerModal(props: AgentPickerProps) {
+  return (
+    <Modal title={pluginName} open onOpenChange={props.close}>
+      <Modal.Content scrollable={false} contentContainerStyle={props.layout.compact ? styles.compactModalContent : undefined}>
+        <AgentPickerBody {...props} />
+      </Modal.Content>
+    </Modal>
   );
 }
 
@@ -69,7 +84,7 @@ function workspaceLabel({ agent, project }: Session) {
   return project?.projectName && project.projectName !== name ? `${project.projectName} / ${name}` : name;
 }
 
-function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close }: AgentPickerProps) {
+function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close, hostScroll = false }: AgentPickerProps) {
   const paseo = usePaseo();
   const settings = useSettings(promptSettings);
   const display = useSettings(sessionDisplaySettings);
@@ -87,8 +102,9 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close 
   const [visibleCount, setVisibleCount] = useState(DISPLAY_PAGE_SIZE);
   const [hoveredAgentId, setHoveredAgentId] = useState<string | null>(null);
   const { height } = useWindowDimensions();
-  const scopeMenuHeight = layout.compact ? 216 : 272;
-  const menuHeight = Math.min(menu === "active" ? 192 : scopeMenuHeight, Math.floor(height * 0.48));
+  const fill = layout.compact && !hostScroll;
+  const Results = hostScroll ? View : ScrollView;
+  const menuHeight = layout.compact ? undefined : Math.min(menu === "active" ? 192 : 272, Math.floor(height * 0.48));
   const { colors } = theme;
   const showArchived = display.status === "ready" && display.values.showArchived;
 
@@ -185,7 +201,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close 
   }
 
   return (
-    <View style={styles.picker}>
+    <View style={[styles.picker, fill && styles.compactFill]}>
       <View style={[styles.search, { borderColor: colors.border, backgroundColor: colors.surface1 }]}>
         <Icon name="Search" size={15} color={colors.foregroundMuted} />
         <TextInput
@@ -209,6 +225,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close 
         activeCount={activeFilters.length}
         menu={menu}
         compact={layout.compact}
+        fill={fill}
         colors={colors}
         onClear={() => clearFilters()}
         onMenuChange={setMenu}
@@ -217,6 +234,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close 
           <ActivePickerFilters
             filters={activeFilters}
             height={menuHeight}
+            hostScroll={hostScroll}
             colors={colors}
             onRemove={clearFilters}
             onClear={() => clearFilters()}
@@ -231,6 +249,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close 
             currentWorkspaceId={workspaceId}
             compact={layout.compact}
             height={menuHeight}
+            hostScroll={hostScroll}
             colors={colors}
             loading={catalog.isFetching || sessions.isPending}
             onRetry={catalog.isError ? () => { void catalog.refetch(); } : undefined}
@@ -238,12 +257,11 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close 
           />
         )}
       >
-        <ScrollView
+        <Results
           accessibilityElementsHidden={menu !== null}
           importantForAccessibility={menu ? "no-hide-descendants" : "auto"}
-          scrollEnabled={menu === null}
-          style={styles.results}
-          keyboardShouldPersistTaps="handled"
+          style={fill ? styles.compactFill : hostScroll ? undefined : styles.results}
+          {...(!hostScroll && { scrollEnabled: menu === null, keyboardShouldPersistTaps: "handled" as const })}
         >
           <View style={styles.sessionList}>
             {settings.status === "loading" && <Text style={{ color: colors.foregroundMuted }}>正在读取会话引用设置…</Text>}
@@ -307,7 +325,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close 
               </Pressable>
             )}
           </View>
-        </ScrollView>
+        </Results>
       </PickerFilterArea>
     </View>
   );
@@ -315,6 +333,8 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close 
 
 const styles = StyleSheet.create({
   picker: { gap: 8, minHeight: 0, flexShrink: 1 },
+  compactFill: { flex: 1, minHeight: 0 },
+  compactModalContent: { padding: 12 },
   popover: { padding: 12, minHeight: 0, flexShrink: 1 },
   desktop: { width: 420, maxWidth: "100%" },
   search: {
