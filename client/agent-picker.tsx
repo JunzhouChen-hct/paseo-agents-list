@@ -1,20 +1,66 @@
 import {
-  useComposers, usePaseo, useSettings, type PluginButtonContentProps, type PluginComposerFocusOptions,
+  useComposer, useComposers, usePaseo, useSettings, useWorkspace,
+  type PluginButtonContentProps, type PluginComposer, type PluginComposerFocusOptions,
+  type PluginComposerItemProps, type PluginHostProps,
 } from "@getpaseo/plugin/client";
-import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Action, Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
-import { promptSettings, sessionDisplaySettings } from "../shared/settings";
+import { useMemo, useState } from "react";
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { pluginName, promptSettings, sessionDisplaySettings } from "../shared/settings";
 import { appendToPrompt, buildPrompt, formatAgentId } from "../shared/insertion";
-import { listSessions } from "./directory";
+import { listSessions, listWorkspaces, sessionScopes } from "./directory";
+import {
+  ActivePickerFilters, PickerFilterArea, PickerFilterOptions,
+  type ActivePickerFilter, type PickerFilter, type PickerMenu,
+} from "./picker-filters";
+import { getWebWorkspaceId } from "./web";
 
 const DISPLAY_PAGE_SIZE = 30;
-type AgentPickerProps = Extract<PluginButtonContentProps, { context: "agent" }>;
+type AgentPopoverProps = Extract<PluginButtonContentProps, { context: "agent" }>;
+type AgentPickerProps = Pick<PluginHostProps, "theme" | "layout"> & {
+  agentId?: string;
+  workspaceId?: string;
+  composer: PluginComposer | undefined;
+  close(): void;
+};
 type Session = Awaited<ReturnType<typeof listSessions>>[number];
 
 export function AgentPicker(props: PluginButtonContentProps) {
-  return props.context === "agent" ? <AgentPickerBody {...props} /> : null;
+  return props.context === "agent" ? <AgentPopover {...props} /> : null;
+}
+
+function AgentPopover(props: AgentPopoverProps) {
+  const [composer] = useComposers({ agentId: props.agentId });
+  return (
+    <View style={[styles.popover, !props.layout.compact && styles.desktop]}>
+      <AgentPickerBody key={props.agentId} {...props} composer={composer} />
+    </View>
+  );
+}
+
+export function DraftAgentPicker({ theme, host, layout }: PluginComposerItemProps) {
+  const composer = useComposer();
+  const [picker, setPicker] = useState<{ workspaceId?: string } | null>(null);
+  if (composer.context !== "draft") return null;
+
+  const close = () => setPicker(null);
+  return (
+    <>
+      <Action
+        title={pluginName}
+        icon="MessagesSquare"
+        onPress={() => setPicker({ workspaceId: getWebWorkspaceId(host.id) })}
+      />
+      {picker && (
+        <Modal title={pluginName} open onOpenChange={close}>
+          <Modal.Content scrollable={false}>
+            <AgentPickerBody theme={theme} layout={layout} composer={composer} workspaceId={picker.workspaceId} close={close} />
+          </Modal.Content>
+        </Modal>
+      )}
+    </>
+  );
 }
 
 function workspaceLabel({ agent, project }: Session) {
@@ -23,20 +69,26 @@ function workspaceLabel({ agent, project }: Session) {
   return project?.projectName && project.projectName !== name ? `${project.projectName} / ${name}` : name;
 }
 
-function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPickerProps) {
+function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close }: AgentPickerProps) {
   const paseo = usePaseo();
-  const [composer] = useComposers({ agentId });
   const settings = useSettings(promptSettings);
   const display = useSettings(sessionDisplaySettings);
   const toast = useToast();
-  const [allWorkspaces, setAllWorkspaces] = useState(
-    () => (display.status === "ready" ? display.values.allWorkspaces : false),
-  );
-  useEffect(() => {
-    if (display.status === "ready") setAllWorkspaces(display.values.allWorkspaces);
-  }, [display.status, display.status === "ready" ? display.values.allWorkspaces : undefined]);
+  const current = useWorkspace(workspaceId ?? "", (workspace) => ({
+    label: workspace.title || workspace.name,
+    projectId: workspace.projectId,
+    projectName: workspace.projectDisplayName,
+    path: workspace.projectRootPath,
+  }));
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(workspaceId ?? null);
+  const [menu, setMenu] = useState<PickerMenu | null>(null);
   const [search, setSearch] = useState("");
   const [visibleCount, setVisibleCount] = useState(DISPLAY_PAGE_SIZE);
+  const [hoveredAgentId, setHoveredAgentId] = useState<string | null>(null);
+  const { height } = useWindowDimensions();
+  const scopeMenuHeight = layout.compact ? 216 : 272;
+  const menuHeight = Math.min(menu === "active" ? 192 : scopeMenuHeight, Math.floor(height * 0.48));
   const { colors } = theme;
   const showArchived = display.status === "ready" && display.values.showArchived;
 
@@ -46,15 +98,44 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
     enabled: display.status !== "loading",
     staleTime: 30_000,
   });
+  const catalog = useQuery({
+    queryKey: ["agents-list", "workspace-directory"],
+    queryFn: ({ signal }) => listWorkspaces(paseo.workspaces, signal),
+    enabled: menu !== null,
+    staleTime: 30_000,
+  });
+  const scopes = useMemo(() => sessionScopes(
+    sessions.data ?? [],
+    catalog.data ?? [],
+    workspaceId ? { id: workspaceId, label: "当前工作区", ...current } : undefined,
+  ), [sessions.data, catalog.data, workspaceId, current]);
+  const workspaceOptions = useMemo(() => [...scopes.workspaces.values()]
+    .filter((workspace) => !selectedProjectId || workspace.projectId === selectedProjectId)
+    .sort((a, b) => a.label.localeCompare(b.label)), [scopes, selectedProjectId]);
+  const selectedWorkspace = selectedWorkspaceId ? scopes.workspaces.get(selectedWorkspaceId) : undefined;
+  const selectedProject = scopes.projects.find(({ id }) => id === selectedProjectId);
+  const projectName = selectedProject?.label || selectedProjectId || undefined;
+  const workspaceName = selectedWorkspace?.label || selectedWorkspaceId || undefined;
+  const workspaceProject = scopes.projects.find(({ id }) => id === selectedWorkspace?.projectId)?.label;
+  const activeFilters: ActivePickerFilter[] = [];
+  if (search.trim()) activeFilters.push({ kind: "search", label: search.trim() });
+  if (projectName) activeFilters.push({ kind: "project", label: projectName });
+  if (workspaceName) {
+    const label = workspaceProject && workspaceProject !== workspaceName ? `${workspaceProject} / ${workspaceName}` : workspaceName;
+    activeFilters.push({ kind: "workspace", label });
+  }
+
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return (sessions.data ?? []).filter((entry) => {
-      const { agent } = entry;
-      return (allWorkspaces || agent.workspaceId === workspaceId)
-        && (!query || [agent.title, agent.id, workspaceLabel(entry)]
+      const { agent, project } = entry;
+      const workspace = agent.workspaceId ? scopes.workspaces.get(agent.workspaceId) : undefined;
+      return (!selectedWorkspaceId || agent.workspaceId === selectedWorkspaceId)
+        && (!selectedProjectId || (workspace?.projectId ?? project?.projectKey) === selectedProjectId)
+        && (!query || [agent.title, agent.id, workspaceLabel(entry), workspace?.label]
           .some((value) => value?.trim().toLowerCase().includes(query)));
     });
-  }, [allWorkspaces, search, sessions.data, workspaceId]);
+  }, [search, sessions.data, scopes, selectedProjectId, selectedWorkspaceId]);
 
   const groups = new Map<string | undefined, { label: string; entries: Session[] }>();
   for (const entry of filtered.slice(0, visibleCount)) {
@@ -62,6 +143,28 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
     const group = groups.get(id);
     if (group) group.entries.push(entry);
     else groups.set(id, { label: workspaceLabel(entry), entries: [entry] });
+  }
+
+  function selectScope(id: string | null) {
+    if (menu === "project") {
+      setSelectedProjectId(id);
+      if (id && selectedWorkspace?.projectId !== id) setSelectedWorkspaceId(null);
+    } else {
+      setSelectedWorkspaceId(id);
+      if (id && selectedProjectId && scopes.workspaces.get(id)?.projectId !== selectedProjectId) {
+        setSelectedProjectId(null);
+      }
+    }
+    setVisibleCount(DISPLAY_PAGE_SIZE);
+    setMenu(null);
+  }
+
+  function clearFilters(kind?: PickerFilter) {
+    if (!kind || kind === "search") setSearch("");
+    if (!kind || kind === "project") setSelectedProjectId(null);
+    if (!kind || kind === "workspace") setSelectedWorkspaceId(null);
+    setVisibleCount(DISPLAY_PAGE_SIZE);
+    if (!kind || activeFilters.length === 1) setMenu(null);
   }
 
   function insertAgent(targetId: string) {
@@ -82,32 +185,17 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
   }
 
   return (
-    <View style={[styles.picker, !layout.compact && styles.desktop]}>
-      <View style={styles.scope}>
-        <Text style={{ color: allWorkspaces ? colors.foregroundMuted : colors.foreground }}>当前工作区</Text>
-        <Switch
-          accessibilityLabel="显示所有工作区"
-          value={allWorkspaces}
-          onValueChange={(value) => {
-            setAllWorkspaces(value);
-            setVisibleCount(DISPLAY_PAGE_SIZE);
-            if (display.status === "ready") {
-              void display.save({ ...display.values, allWorkspaces: value }, display.revision);
-            }
-          }}
-          trackColor={{ false: colors.border, true: colors.accent }}
-        />
-        <Text style={{ color: allWorkspaces ? colors.foreground : colors.foregroundMuted }}>所有工作区</Text>
-      </View>
+    <View style={styles.picker}>
       <View style={[styles.search, { borderColor: colors.border, backgroundColor: colors.surface1 }]}>
         <Icon name="Search" size={15} color={colors.foregroundMuted} />
         <TextInput
           accessibilityLabel="搜索 Paseo 会话"
-          placeholder="搜索标题、Agent ID 或工作区"
+          placeholder="搜索会话"
           placeholderTextColor={colors.foregroundMuted}
           autoCapitalize="none"
           autoCorrect={false}
           value={search}
+          onFocus={() => setMenu(null)}
           onChangeText={(value) => {
             setSearch(value);
             setVisibleCount(DISPLAY_PAGE_SIZE);
@@ -115,74 +203,132 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, close }: AgentPi
           style={[styles.searchInput, layout.compact && styles.compactSearchInput, { color: colors.foreground }]}
         />
       </View>
-      {settings.status === "loading" && <Text style={{ color: colors.foregroundMuted }}>正在读取会话引用设置…</Text>}
-      {(settings.status === "error" || settings.status === "invalid") && (
-        <Pressable accessibilityRole="button" onPress={() => { void settings.reload(); }}>
-          <Text style={{ color: colors.statusDanger }}>会话引用设置读取失败，点击重试</Text>
-        </Pressable>
-      )}
-      {!composer && <Text style={{ color: colors.foregroundMuted }}>当前输入框暂不可用</Text>}
-      {sessions.isPending && <Text style={{ color: colors.foregroundMuted }}>正在读取会话…</Text>}
-      {sessions.isError && (
-        <Pressable accessibilityRole="button" onPress={() => { void sessions.refetch(); }}>
-          <Text style={{ color: colors.statusDanger }}>会话读取失败，点击重试</Text>
-        </Pressable>
-      )}
-      {sessions.isSuccess && filtered.length === 0 && (
-        <Text style={{ color: colors.foregroundMuted }}>{search.trim() ? "没有匹配的会话" : "没有可选会话"}</Text>
-      )}
-      {[...groups].map(([id, group]) => (
-        <View key={id ?? "unassigned"}>
-          {allWorkspaces && <Text style={[styles.group, { color: colors.foregroundMuted }]}>{group.label}</Text>}
-          {group.entries.map(({ agent }) => {
-            const title = agent.title?.trim() || "未命名会话";
-            const tags = [
-              agent.id === agentId && "当前会话",
-              agent.archivedAt && "已归档",
-              agent.background && "后台",
-            ].filter(Boolean).join(" · ");
-            return (
-              <Pressable
-                key={agent.id}
-                accessibilityRole="button"
-                accessibilityLabel={`插入 ${title}，Agent ID ${agent.id}`}
-                disabled={!composer || settings.status !== "ready"}
-                onPress={() => insertAgent(agent.id)}
-                style={({ pressed }) => [styles.row, { backgroundColor: pressed ? colors.surface2 : colors.surface0 }]}
-              >
-                <View style={styles.titleRow}>
-                  <Text numberOfLines={1} style={[styles.title, { color: colors.foreground }]}>{title}</Text>
-                  {tags && <Text style={[styles.detail, { color: colors.foregroundMuted }]}>{tags}</Text>}
-                </View>
-                <Text numberOfLines={1} style={[styles.detail, { color: colors.foregroundMuted }]}>{agent.id}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      ))}
-      {filtered.length > visibleCount && (
-        <Pressable
-          accessibilityRole="button"
-          style={styles.row}
-          onPress={() => setVisibleCount((count) => count + DISPLAY_PAGE_SIZE)}
+      <PickerFilterArea
+        project={projectName}
+        workspace={workspaceName}
+        activeCount={activeFilters.length}
+        menu={menu}
+        compact={layout.compact}
+        colors={colors}
+        onClear={() => clearFilters()}
+        onMenuChange={setMenu}
+        menuHeight={menuHeight}
+        menuContent={menu === "active" ? (
+          <ActivePickerFilters
+            filters={activeFilters}
+            height={menuHeight}
+            colors={colors}
+            onRemove={clearFilters}
+            onClear={() => clearFilters()}
+          />
+        ) : menu && (
+          <PickerFilterOptions
+            key={menu}
+            menu={menu}
+            options={menu === "project" ? scopes.projects : workspaceOptions}
+            projects={scopes.projects}
+            selectedId={menu === "project" ? selectedProjectId : selectedWorkspaceId}
+            currentWorkspaceId={workspaceId}
+            compact={layout.compact}
+            height={menuHeight}
+            colors={colors}
+            loading={catalog.isFetching || sessions.isPending}
+            onRetry={catalog.isError ? () => { void catalog.refetch(); } : undefined}
+            onSelect={selectScope}
+          />
+        )}
+      >
+        <ScrollView
+          accessibilityElementsHidden={menu !== null}
+          importantForAccessibility={menu ? "no-hide-descendants" : "auto"}
+          scrollEnabled={menu === null}
+          style={styles.results}
+          keyboardShouldPersistTaps="handled"
         >
-          <Text style={{ color: colors.accent }}>显示更多会话（{filtered.length - visibleCount}）</Text>
-        </Pressable>
-      )}
+          <View style={styles.sessionList}>
+            {settings.status === "loading" && <Text style={{ color: colors.foregroundMuted }}>正在读取会话引用设置…</Text>}
+            {(settings.status === "error" || settings.status === "invalid") && (
+              <Pressable accessibilityRole="button" onPress={() => { void settings.reload(); }}>
+                <Text style={{ color: colors.statusDanger }}>会话引用设置读取失败，点击重试</Text>
+              </Pressable>
+            )}
+            {!composer && <Text style={{ color: colors.foregroundMuted }}>当前输入框暂不可用</Text>}
+            {sessions.isPending && <Text style={{ color: colors.foregroundMuted }}>正在读取会话…</Text>}
+            {sessions.isError && (
+              <Pressable accessibilityRole="button" onPress={() => { void sessions.refetch(); }}>
+                <Text style={{ color: colors.statusDanger }}>会话读取失败，点击重试</Text>
+              </Pressable>
+            )}
+            {sessions.isSuccess && filtered.length === 0 && (
+              <Text style={{ color: colors.foregroundMuted }}>{search.trim() ? "没有匹配的会话" : "没有可选会话"}</Text>
+            )}
+            {[...groups].map(([id, group]) => (
+              <View key={id ?? "unassigned"}>
+                {!selectedWorkspaceId && <Text style={[styles.group, { color: colors.foregroundMuted }]}>{group.label}</Text>}
+                {group.entries.map(({ agent }, index) => {
+                  const title = agent.title?.trim() || "未命名会话";
+                  const tags = [
+                    agent.id === agentId && "当前会话",
+                    agent.archivedAt && "已归档",
+                    agent.background && "后台",
+                  ].filter(Boolean).join(" · ");
+                  return (
+                    <Pressable
+                      key={agent.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={`插入 ${title}，Agent ID ${agent.id}`}
+                      disabled={!composer || settings.status !== "ready"}
+                      onPress={() => insertAgent(agent.id)}
+                      onHoverIn={() => setHoveredAgentId(agent.id)}
+                      onHoverOut={() => setHoveredAgentId((id) => id === agent.id ? null : id)}
+                      style={({ pressed }) => [
+                        styles.row,
+                        index > 0 && [styles.rowDivider, { borderTopColor: colors.border }],
+                        (pressed || hoveredAgentId === agent.id) && { backgroundColor: colors.surface2 },
+                      ]}
+                    >
+                      <View style={styles.titleRow}>
+                        <Text numberOfLines={1} style={[styles.title, { color: colors.foreground }]}>{title}</Text>
+                        {tags && <Text numberOfLines={1} style={[styles.detail, { color: colors.foregroundMuted }]}>{tags}</Text>}
+                      </View>
+                      <Text numberOfLines={1} style={[styles.detail, { color: colors.foregroundMuted }]}>{agent.id}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))}
+            {filtered.length > visibleCount && (
+              <Pressable
+                accessibilityRole="button"
+                style={styles.row}
+                onPress={() => setVisibleCount((count) => count + DISPLAY_PAGE_SIZE)}
+              >
+                <Text style={{ color: colors.accent }}>显示更多会话（{filtered.length - visibleCount}）</Text>
+              </Pressable>
+            )}
+          </View>
+        </ScrollView>
+      </PickerFilterArea>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  picker: { gap: 8 },
-  desktop: { width: 356, maxWidth: "100%" },
-  scope: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10 },
-  search: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 9, borderWidth: 1, borderRadius: 7 },
+  picker: { gap: 8, minHeight: 0, flexShrink: 1 },
+  popover: { padding: 12, minHeight: 0, flexShrink: 1 },
+  desktop: { width: 420, maxWidth: "100%" },
+  search: {
+    flexDirection: "row", alignItems: "center", gap: 8,
+    paddingHorizontal: 10, borderWidth: 1, borderRadius: 7,
+  },
   searchInput: { flex: 1, minWidth: 0, minHeight: 36, fontSize: 13 },
   compactSearchInput: { minHeight: 44 },
+  results: { flexGrow: 0, flexShrink: 1 },
+  sessionList: { gap: 8 },
   group: { fontSize: 12, fontWeight: "600", paddingHorizontal: 8, paddingTop: 6, paddingBottom: 4 },
-  row: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6 },
+  row: { minHeight: 50, justifyContent: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 8, borderRadius: 6 },
+  rowDivider: { borderTopWidth: StyleSheet.hairlineWidth },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  title: { flex: 1, fontSize: 13, fontWeight: "500" },
+  title: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: "500" },
   detail: { fontSize: 11 },
 });

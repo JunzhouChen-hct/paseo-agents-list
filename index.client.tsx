@@ -1,5 +1,5 @@
 import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
-import { AgentPicker } from "./client/agent-picker";
+import { AgentPicker, DraftAgentPicker } from "./client/agent-picker";
 import { PromptSettings } from "./client/prompt-settings";
 import { pluginName, settingsScreenId } from "./shared/settings";
 
@@ -12,6 +12,10 @@ export default function contribute(client: PluginClientContext) {
     title: "会话设置",
     icon: "MessageSquareText",
     Component: PromptSettings,
+  });
+  const removeDraftPicker = client.addComposerItem({
+    id: "agents-list",
+    Component: DraftAgentPicker,
   });
   const pills = new Map<string, { workspaceId: string; button: PluginButtonRegistration }>();
   const lifetime = new AbortController();
@@ -104,6 +108,7 @@ export default function contribute(client: PluginClientContext) {
     if (retry !== undefined) clearTimeout(retry);
     releaseObservation?.();
     for (const id of pills.keys()) removePill(id);
+    removeDraftPicker();
     removeSettings();
   };
 }

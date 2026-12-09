@@ -12,7 +12,7 @@ paseo plugin add git:JunzhouChen-hct/paseo-agents-list
 
 ## 使用
 
-1. 点击消息框上方的 **Agents list**。列表默认显示当前工作区，打开 **显示所有工作区** 可切换到同一台 Paseo 主机的所有工作区。
+1. 打开 **Agents list**。面板默认选中当前工作区，可通过 **项目** 和 **工作区** 下拉菜单更改筛选范围。
 2. 按会话标题、Agent ID 或工作区搜索。
 3. 点选会话，将内容填入草稿。发送前可以继续编辑。
 
