@@ -220,13 +220,14 @@ export function ActivePickerFilters({
 }
 
 export function PickerFilterOptions({
-  menu, options, projects, selectedId, currentWorkspaceId, compact, height, hostScroll, colors, loading, onRetry, onSelect,
+  menu, options, projects, selectedId, currentWorkspaceId, projectScoped, compact, height, hostScroll, colors, loading, onRetry, onSelect,
 }: {
   menu: Exclude<PickerMenu, "active">;
   options: readonly PickerOption[];
   projects: readonly PickerOption[];
   selectedId: string | null;
   currentWorkspaceId?: string;
+  projectScoped: boolean;
   compact: boolean;
   height?: number;
   hostScroll: boolean;
@@ -254,6 +255,7 @@ export function PickerFilterOptions({
   }
   const sections = [...groups].sort(([, a], [, b]) => (a.title ?? "").localeCompare(b.title ?? ""));
   const searchLabel = menu === "project" ? "搜索项目" : "搜索工作区";
+  const allLabel = menu === "project" ? "所有项目" : projectScoped ? "项目内所有工作区" : "所有工作区";
 
   return (
     <View style={[styles.dropdown, fill && styles.compactFill, { maxHeight: height, backgroundColor: colors.surface1, borderColor: colors.border }]}>
@@ -285,7 +287,7 @@ export function PickerFilterOptions({
         )}
         {!query && (
           <PickerOptionRow
-            label={menu === "project" ? "所有项目" : "所有工作区"}
+            label={allLabel}
             selected={selectedId === null}
             colors={colors}
             onPress={() => onSelect(null)}

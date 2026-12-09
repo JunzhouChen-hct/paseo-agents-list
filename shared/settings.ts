@@ -27,3 +27,18 @@ export const sessionDisplaySettings = defineSettings({
     allWorkspaces: z.boolean().default(false),
   }),
 });
+
+const pickerFiltersSchema = z.object({
+  projectId: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  search: z.string(),
+});
+
+export type PickerFilters = z.infer<typeof pickerFiltersSchema>;
+
+export const pickerFilterSettings = defineSettings({
+  id: "picker-filters",
+  scope: "host",
+  version: 1,
+  schema: z.object({ last: pickerFiltersSchema.nullable().default(null) }),
+});

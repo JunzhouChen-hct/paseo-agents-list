@@ -10,6 +10,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-na
 import { pluginName, promptSettings, sessionDisplaySettings } from "../shared/settings";
 import { appendToPrompt, buildPrompt, formatAgentId } from "../shared/insertion";
 import { listSessions, listWorkspaces, sessionScopes } from "./directory";
+import { usePickerFilterSettings } from "./picker-filter-settings";
 import {
   ActivePickerFilters, PickerFilterArea, PickerFilterOptions,
   type ActivePickerFilter, type PickerFilter, type PickerMenu,
@@ -19,7 +20,7 @@ import { getWebWorkspaceId } from "./web";
 const DISPLAY_PAGE_SIZE = 30;
 const COMPACT_PANEL_HEIGHT_RATIO = 0.6;
 type AgentPopoverProps = Extract<PluginButtonContentProps, { context: "agent" }> & { hostScroll: boolean };
-type AgentPickerProps = Pick<PluginHostProps, "theme" | "layout"> & {
+type AgentPickerProps = Pick<PluginHostProps, "theme" | "layout" | "host"> & {
   agentId?: string;
   workspaceId?: string;
   composer: PluginComposer | undefined;
@@ -62,7 +63,7 @@ export function DraftAgentPicker({ theme, host, layout }: PluginComposerItemProp
         onPress={() => setPicker({ workspaceId: getWebWorkspaceId(host.id) })}
       />
       {picker && (
-        <AgentPickerModal theme={theme} layout={layout} composer={composer} workspaceId={picker.workspaceId} close={close} />
+        <AgentPickerModal theme={theme} layout={layout} host={host} composer={composer} workspaceId={picker.workspaceId} close={close} />
       )}
     </>
   );
@@ -84,7 +85,7 @@ function workspaceLabel({ agent, project }: Session) {
   return project?.projectName && project.projectName !== name ? `${project.projectName} / ${name}` : name;
 }
 
-function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close, hostScroll = false }: AgentPickerProps) {
+function AgentPickerBody({ agentId, workspaceId, theme, layout, host, composer, close, hostScroll = false }: AgentPickerProps) {
   const paseo = usePaseo();
   const settings = useSettings(promptSettings);
   const display = useSettings(sessionDisplaySettings);
@@ -95,10 +96,10 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close,
     projectName: workspace.projectDisplayName,
     path: workspace.projectRootPath,
   }));
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(workspaceId ?? null);
+  const allWorkspaces = display.status === "ready" && display.values.allWorkspaces;
+  const { filters, update: updateFilters, saved: filterSettings } = usePickerFilterSettings(host.id, allWorkspaces ? null : workspaceId ?? null);
+  const { projectId: selectedProjectId, workspaceId: selectedWorkspaceId, search } = filters;
   const [menu, setMenu] = useState<PickerMenu | null>(null);
-  const [search, setSearch] = useState("");
   const [visibleCount, setVisibleCount] = useState(DISPLAY_PAGE_SIZE);
   const [hoveredAgentId, setHoveredAgentId] = useState<string | null>(null);
   const { height } = useWindowDimensions();
@@ -109,15 +110,15 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close,
   const showArchived = display.status === "ready" && display.values.showArchived;
 
   const sessions = useQuery({
-    queryKey: ["agents-list", "sessions", showArchived],
+    queryKey: ["agents-list", "sessions", host.id, showArchived],
     queryFn: ({ signal }) => listSessions(paseo.agents, showArchived, signal),
     enabled: display.status !== "loading",
     staleTime: 30_000,
   });
   const catalog = useQuery({
-    queryKey: ["agents-list", "workspace-directory"],
+    queryKey: ["agents-list", "workspace-directory", host.id],
     queryFn: ({ signal }) => listWorkspaces(paseo.workspaces, signal),
-    enabled: menu !== null,
+    enabled: menu !== null || !!selectedProjectId || (!!selectedWorkspaceId && selectedWorkspaceId !== workspaceId),
     staleTime: 30_000,
   });
   const scopes = useMemo(() => sessionScopes(
@@ -163,22 +164,25 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close,
 
   function selectScope(id: string | null) {
     if (menu === "project") {
-      setSelectedProjectId(id);
-      if (id && selectedWorkspace?.projectId !== id) setSelectedWorkspaceId(null);
+      updateFilters({
+        projectId: id,
+        workspaceId: id && selectedWorkspace?.projectId !== id ? null : selectedWorkspaceId,
+      });
+    } else if (id && id === workspaceId && selectedProjectId) {
+      updateFilters({ projectId: scopes.workspaces.get(id)?.projectId ?? null, workspaceId: id });
     } else {
-      setSelectedWorkspaceId(id);
-      if (id && selectedProjectId && scopes.workspaces.get(id)?.projectId !== selectedProjectId) {
-        setSelectedProjectId(null);
-      }
+      updateFilters({ workspaceId: id });
     }
     setVisibleCount(DISPLAY_PAGE_SIZE);
     setMenu(null);
   }
 
   function clearFilters(kind?: PickerFilter) {
-    if (!kind || kind === "search") setSearch("");
-    if (!kind || kind === "project") setSelectedProjectId(null);
-    if (!kind || kind === "workspace") setSelectedWorkspaceId(null);
+    updateFilters({
+      search: !kind || kind === "search" ? "" : search,
+      projectId: !kind || kind === "project" ? null : selectedProjectId,
+      workspaceId: !kind || kind === "workspace" ? null : selectedWorkspaceId,
+    });
     setVisibleCount(DISPLAY_PAGE_SIZE);
     if (!kind || activeFilters.length === 1) setMenu(null);
   }
@@ -200,6 +204,17 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close,
     });
   }
 
+  if (filterSettings.isPending || (filterSettings.data === null && display.status === "loading")) {
+    return <Text style={{ color: colors.foregroundMuted }}>正在读取上次筛选…</Text>;
+  }
+  if (filterSettings.isError) {
+    return (
+      <Pressable accessibilityRole="button" onPress={() => { void filterSettings.refetch(); }}>
+        <Text style={{ color: colors.statusDanger }}>筛选读取失败，点击重试</Text>
+      </Pressable>
+    );
+  }
+
   return (
     <View style={[styles.picker, fill && styles.compactFill]}>
       <View style={[styles.search, { borderColor: colors.border, backgroundColor: colors.surface1 }]}>
@@ -213,7 +228,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close,
           value={search}
           onFocus={() => setMenu(null)}
           onChangeText={(value) => {
-            setSearch(value);
+            updateFilters({ search: value });
             setVisibleCount(DISPLAY_PAGE_SIZE);
           }}
           style={[styles.searchInput, layout.compact && styles.compactSearchInput, { color: colors.foreground }]}
@@ -247,6 +262,7 @@ function AgentPickerBody({ agentId, workspaceId, theme, layout, composer, close,
             projects={scopes.projects}
             selectedId={menu === "project" ? selectedProjectId : selectedWorkspaceId}
             currentWorkspaceId={workspaceId}
+            projectScoped={selectedProjectId !== null}
             compact={layout.compact}
             height={menuHeight}
             hostScroll={hostScroll}
