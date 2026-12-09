@@ -1,7 +1,7 @@
 import type { PluginHostProps, PluginIcon } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
+import { useRef, useState, type ReactNode } from "react";
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type LayoutRectangle } from "react-native";
 import type { PickerOption } from "./directory";
 
 type Colors = PluginHostProps["theme"]["colors"];
@@ -42,7 +42,8 @@ export function PickerFilterArea({
   menuContent?: ReactNode;
   children: ReactNode;
 }) {
-  const [hovered, setHovered] = useState<PickerMenu | null>(null);
+  const row = useRef<View>(null);
+  const [hovered, setHovered] = useState<{ id: PickerMenu; bounds?: LayoutRectangle } | null>(null);
   const [rowWidth, setRowWidth] = useState(0);
   const [anchors, setAnchors] = useState({ project: 0, workspace: 0, active: 0 });
   const filters = [
@@ -50,14 +51,30 @@ export function PickerFilterArea({
     { id: "workspace", value: workspace, label: undefined },
     ...(activeCount ? [{ id: "active" as const, value: `${activeCount} 项`, label: String(activeCount) }] : []),
   ] as const;
-  const hint = menu === null ? filters.find(({ id }) => id === hovered) : undefined;
+  const hint = menu === null ? filters.find(({ id }) => id === hovered?.id) : undefined;
   const hintTitle = hint && filterDisplay[hint.id].title;
+  const hintAnchor = hint && hovered?.bounds;
+  const hintAlignment = hintAnchor && (hintAnchor.x + hintAnchor.width / 2 <= rowWidth / 2
+    ? { left: hintAnchor.x, maxWidth: rowWidth - hintAnchor.x }
+    : { right: Math.max(0, rowWidth - hintAnchor.x - hintAnchor.width), maxWidth: hintAnchor.x + hintAnchor.width });
+
+  function hoverButton(id: PickerMenu, button: View | null) {
+    const hover = { id };
+    setHovered(hover);
+    if (button && row.current) {
+      button.measureLayout(row.current, (x, y, width, height) => {
+        setHovered((current) => current === hover ? { id, bounds: { x, y, width, height } } : current);
+      });
+    }
+  }
 
   return (
     <View style={[styles.filterArea, fill && styles.compactFill]}>
       <View
+        ref={row}
+        collapsable={false}
         onLayout={({ nativeEvent }) => setRowWidth(nativeEvent.layout.width)}
-        style={[styles.filterRow, hint && styles.overlayRow]}
+        style={[styles.filterRow, hintAnchor && styles.overlayRow]}
       >
         {filters.map(({ id, value, label }) => (
           <PickerFilterButton
@@ -67,12 +84,12 @@ export function PickerFilterArea({
             label={label}
             icon={filterDisplay[id].icon}
             open={menu === id}
-            hovered={hovered === id}
+            hovered={hovered?.id === id}
             compact={compact}
             colors={colors}
             onPress={() => onMenuChange(menu === id ? null : id)}
-            onHoverIn={() => setHovered(id)}
-            onHoverOut={() => setHovered((current) => current === id ? null : current)}
+            onHoverIn={(button) => hoverButton(id, button)}
+            onHoverOut={() => setHovered((current) => current?.id === id ? null : current)}
             onLayout={({ nativeEvent }) => {
               const { x } = nativeEvent.layout;
               setAnchors((current) => current[id] === x ? current : { ...current, [id]: x });
@@ -80,12 +97,16 @@ export function PickerFilterArea({
           />
         ))}
         {activeCount > 0 && <ClearFiltersButton compact={compact} colors={colors} onPress={onClear} />}
-        {hint && (
+        {hint && hintAnchor && rowWidth > 0 && (
           <View
             pointerEvents="none"
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={[styles.hint, { backgroundColor: colors.surface2, borderColor: colors.border }]}
+            style={[
+              styles.hint,
+              hintAlignment,
+              { top: hintAnchor.y + hintAnchor.height, backgroundColor: colors.surface1, borderColor: colors.border },
+            ]}
           >
             <Text numberOfLines={2} style={[styles.hintText, { color: colors.foreground }]}>
               {hint.value ? `${hintTitle} · ${hint.value}` : `按${hintTitle}筛选`}
@@ -134,26 +155,28 @@ function PickerFilterButton({
   compact: boolean;
   colors: Colors;
   onPress(): void;
-  onHoverIn(): void;
+  onHoverIn(button: View | null): void;
   onHoverOut(): void;
   onLayout(event: LayoutChangeEvent): void;
 }) {
+  const button = useRef<View>(null);
   const selected = Boolean(value);
   return (
     <Pressable
+      ref={button}
       accessibilityRole="button"
       accessibilityLabel={value ? `${title}，${value}` : title}
       accessibilityState={{ expanded: open, selected }}
       onPress={onPress}
-      onHoverIn={onHoverIn}
+      onHoverIn={() => onHoverIn(button.current)}
       onHoverOut={onHoverOut}
       onLayout={onLayout}
-      style={({ pressed }) => [
+      style={[
         styles.button,
         compact && styles.compactButton,
         {
-          borderColor: hovered ? colors.foregroundMuted : colors.border,
-          backgroundColor: hovered || selected || open || pressed ? colors.surface2 : colors.surface0,
+          borderColor: colors.border,
+          backgroundColor: hovered ? colors.surface2 : colors.surface0,
         },
       ]}
     >
@@ -175,10 +198,10 @@ function ClearFiltersButton({ compact, colors, onPress }: { compact: boolean; co
       onPress={onPress}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
-      style={({ pressed }) => [
+      style={[
         styles.button,
         compact && styles.compactButton,
-        { borderColor: colors.border, backgroundColor: hovered || pressed ? colors.surface2 : colors.surface0 },
+        { borderColor: colors.border, backgroundColor: hovered ? colors.surface2 : colors.surface0 },
       ]}
     >
       <Text style={[styles.buttonText, { color: colors.foregroundMuted }]}>清除筛选</Text>
@@ -370,9 +393,9 @@ function PickerOptionRow({
       onPress={onPress}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
-      style={({ pressed }) => [
+      style={[
         styles.option,
-        (selected || pressed || hovered) && { backgroundColor: colors.surface2 },
+        hovered && { backgroundColor: colors.surface2 },
       ]}
     >
       {icon || count === undefined
@@ -415,8 +438,8 @@ const styles = StyleSheet.create({
   markText: { fontSize: 11, fontWeight: "700" },
   status: { padding: 8, fontSize: 12 },
   hint: {
-    position: "absolute", top: "100%", left: 0, marginTop: 4, maxWidth: "100%",
-    paddingVertical: 4, paddingHorizontal: 8, borderWidth: 1, borderRadius: 6,
+    position: "absolute", marginTop: 4,
+    paddingVertical: 4, paddingHorizontal: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8,
   },
   hintText: { fontSize: 12 },
   button: {
